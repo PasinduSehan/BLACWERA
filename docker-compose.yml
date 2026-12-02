@@ -27,8 +27,10 @@ services:
     environment:
       PORT: 5000
       DATABASE_URL: postgresql://erp_admin:erp_secret_password@db:5432/blacwera_erp?schema=public
+      JWT_SECRET: blacwera_super_secret_jwt_key_2026
     ports:
       - "5000:5000"
 
 volumes:
   postgres_data:
+  
