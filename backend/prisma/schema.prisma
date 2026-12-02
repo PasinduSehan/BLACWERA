@@ -27,6 +27,7 @@ model User {
   createdAt    DateTime      @default(now())
   stockLogs    StockLedger[]
   auditLogs    AuditLog[]
+  invoices     Invoice[]
 }
 
 model Category {
@@ -47,6 +48,7 @@ model Product {
   reorderLevel Int           @default(5)
   createdAt    DateTime      @default(now())
   stockLogs    StockLedger[]
+  invoiceItems InvoiceItem[]
 }
 
 model StockLedger {
@@ -59,6 +61,28 @@ model StockLedger {
   createdById String
   createdBy   User              @relation(fields: [createdById], references: [id])
   createdAt   DateTime          @default(now())
+}
+
+model Invoice {
+  id            String        @id @default(uuid())
+  invoiceNumber String        @unique
+  customerName  String        @default("Walk-in Customer")
+  totalAmount   Decimal       @db.Decimal(12, 2)
+  createdById   String
+  createdBy     User          @relation(fields: [createdById], references: [id])
+  createdAt     DateTime      @default(now())
+  items         InvoiceItem[]
+}
+
+model InvoiceItem {
+  id        String  @id @default(uuid())
+  invoiceId String
+  invoice   Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product @relation(fields: [productId], references: [id])
+  quantity  Int
+  unitPrice Decimal @db.Decimal(10, 2)
+  subtotal  Decimal @db.Decimal(12, 2)
 }
 
 model AuditLog {
