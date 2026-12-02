@@ -1,0 +1,61 @@
+name: Automated PR Code & Structure Check
+
+on:
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify-pr:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Check Required File Structure
+        run: |
+          echo "Checking mandatory ERP project structure..."
+          REQUIRED_FILES=(
+            "README.md"
+            "CONTRIBUTING.md"
+            "SECURITY.md"
+            "docker-compose.yml"
+            "backend/package.json"
+            "backend/Dockerfile"
+            "backend/prisma/schema.prisma"
+            "backend/src/server.js"
+          )
+          for file in "${REQUIRED_FILES[@]}"; do
+            if [ ! -f "$file" ]; then
+              echo "ERROR: Missing required file -> $file"
+              exit 1
+            fi
+          done
+          echo "All required files are in place!"
+
+      - name: Security Check - Block .env files
+        run: |
+          if find . -name ".env" -not -path "*/node_modules/*" | grep -q .; then
+            echo "SECURITY ERROR: .env file detected in repository! Remove it immediately."
+            exit 1
+          fi
+          echo "Security check passed: No .env files committed."
+
+      - name: Install Backend Dependencies & Validate Prisma Schema
+        working-directory: ./backend
+        env:
+          DATABASE_URL: "postgresql://dummy:dummy@localhost:5432/dummy"
+        run: |
+          npm install
+          npx prisma validate
+
+      - name: Check JavaScript Syntax Errors
+        working-directory: ./backend
+        run: |
+          find src -name "*.js" -exec node --check {} +
+          echo "All JavaScript files passed syntax validation!"
