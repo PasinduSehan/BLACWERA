@@ -1,24 +1,22 @@
 const express = require('express');
-const {
-  createCategory,
-  getCategories,
-  createProduct,
-  getProducts,
-  recordStockMovement
-} = require('../controllers/inventoryController');
-const { authenticateToken, authorizeRoles } = require('../middlewares/authMiddleware');
-
 const router = express.Router();
+const {
+  getCategories,
+  createCategory,
+  getProducts,
+  createProduct,
+  updateProduct,
+  adjustStock
+} = require('../controllers/inventoryController');
+const { verifyToken, authorizeRoles } = require('../middlewares/authMiddleware');
 
-// Categories
-router.post('/categories', authenticateToken, authorizeRoles('ADMIN', 'MANAGER'), createCategory);
-router.get('/categories', authenticateToken, getCategories);
+router.get('/categories', verifyToken, getCategories);
+router.post('/categories', verifyToken, authorizeRoles('ADMIN', 'MANAGER'), createCategory);
 
-// Products
-router.post('/products', authenticateToken, authorizeRoles('ADMIN', 'MANAGER'), createProduct);
-router.get('/products', authenticateToken, getProducts);
+router.get('/products', verifyToken, getProducts);
+router.post('/products', verifyToken, authorizeRoles('ADMIN', 'MANAGER'), createProduct);
+router.put('/products/:id', verifyToken, authorizeRoles('ADMIN', 'MANAGER'), updateProduct);
 
-// Stock Movements (IN / OUT)
-router.post('/stock', authenticateToken, recordStockMovement);
+router.post('/stock-adjust', verifyToken, authorizeRoles('ADMIN', 'MANAGER'), adjustStock);
 
 module.exports = router;
