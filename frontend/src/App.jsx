@@ -1,6 +1,19 @@
-import { useState } from 'react';
+﻿import { useState } from 'react';
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import Login from './pages/Login';
-import { LogOut, ShieldCheck } from 'lucide-react';
+import Dashboard from './pages/Dashboard';
+import Inventory from './pages/Inventory';
+import Suppliers from './pages/Suppliers';
+import Customers from './pages/Customers';
+import POS from './pages/POS';
+import Invoices from './pages/Invoices';
+import Returns from './pages/Returns';
+import Expenses from './pages/Expenses';
+import Reports from './pages/Reports';
+import Staff from './pages/Staff';
+import Settings from './pages/Settings';
+import Sidebar from './components/layout/Sidebar';
+import Header from './components/layout/Header';
 
 export default function App() {
   const [user, setUser] = useState(() => {
@@ -18,36 +31,34 @@ export default function App() {
     return <Login onLoginSuccess={(userData) => setUser(userData)} />;
   }
 
-  return (
-    <div className="min-h-screen bg-slate-50">
-      <nav className="bg-slate-900 text-white px-6 py-4 flex items-center justify-between shadow">
-        <div className="flex items-center gap-2 font-bold text-lg">
-          <ShieldCheck className="w-6 h-6 text-indigo-400" />
-          <span>BLACWERA ERP</span>
-        </div>
-        <div className="flex items-center gap-4">
-          <span className="text-sm text-slate-300">
-            {user.name} <span className="bg-indigo-600 text-xs px-2 py-0.5 rounded ml-1">{user.role}</span>
-          </span>
-          <button
-            onClick={handleLogout}
-            className="flex items-center gap-1 bg-red-600 hover:bg-red-700 px-3 py-1.5 rounded-lg text-sm transition cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-            Logout
-          </button>
-        </div>
-      </nav>
+  const defaultRoute = user.role === 'CASHIER' ? '/pos' : '/dashboard';
 
-      <main className="max-w-6xl mx-auto p-6">
-        <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-8 text-center">
-          <h2 className="text-2xl font-bold text-slate-800">Welcome back, {user.name}!</h2>
-          <p className="text-slate-500 mt-2">
-            Frontend connected successfully to BLACWERA Backend API. Next up: Dashboard, Inventory & POS UI!
-          </p>
+  return (
+    <BrowserRouter>
+      <div className="min-h-screen bg-[#F4F7FB] flex font-sans text-slate-900">
+        <Sidebar user={user} onLogout={handleLogout} />
+
+        <div className="flex-1 flex flex-col min-w-0">
+          <Header user={user} />
+
+          <main className="p-6 sm:p-8 max-w-7xl w-full mx-auto">
+            <Routes>
+              <Route path="/" element={<Navigate to={defaultRoute} replace />} />
+              <Route path="/dashboard" element={<Dashboard user={user} />} />
+              <Route path="/inventory" element={<Inventory />} />
+              <Route path="/suppliers" element={<Suppliers />} />
+              <Route path="/customers" element={<Customers />} />
+              <Route path="/pos" element={<POS />} />
+              <Route path="/invoices" element={<Invoices />} />
+              <Route path="/returns" element={<Returns />} />
+              <Route path="/expenses" element={<Expenses />} />
+              <Route path="/reports" element={<Reports />} />
+              <Route path="/staff" element={<Staff currentUser={user} />} />
+              <Route path="/settings" element={<Settings user={user} onUserUpdate={setUser} />} />
+            </Routes>
+          </main>
         </div>
-      </main>
-    </div>
+      </div>
+    </BrowserRouter>
   );
 }
-

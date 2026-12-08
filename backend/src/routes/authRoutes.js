@@ -1,16 +1,15 @@
 const express = require('express');
-const { register, login, getMe } = require('../controllers/authController');
-const { authenticateToken, authorizeRoles } = require('../middlewares/authMiddleware');
-
 const router = express.Router();
+const authController = require('../controllers/authController');
+const { verifyToken, authorizeRoles } = require('../middlewares/authMiddleware');
 
-router.post('/register', register);
-router.post('/login', login);
-router.get('/me', authenticateToken, getMe);
+router.post('/register', authController.register);
+router.post('/login', authController.login);
+router.put('/profile', verifyToken, authController.updateProfile);
+router.put('/change-password', verifyToken, authController.changePassword);
 
-// RBAC Test Route (ADMIN හට පමණක් ප්‍රවේශ විය හැක)
-router.get('/admin-only', authenticateToken, authorizeRoles('ADMIN'), (req, res) => {
-  res.status(200).json({ message: 'Welcome Admin! You have full ERP access.', user: req.user });
-});
+// Admin-only Staff Management routes
+router.get('/users', verifyToken, authorizeRoles('ADMIN'), authController.getAllUsers);
+router.put('/users/:id', verifyToken, authorizeRoles('ADMIN'), authController.updateUserAccess);
 
 module.exports = router;

@@ -1,107 +1,151 @@
+﻿const { PrismaClient } = require('@prisma/client');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const { PrismaClient } = require('@prisma/client');
 
 const prisma = new PrismaClient();
 const JWT_SECRET = process.env.JWT_SECRET || 'blacwera_super_secret_jwt_key_2026';
 
-// Register New User
 const register = async (req, res) => {
   try {
     const { name, email, password, role } = req.body;
+    const existing = await prisma.user.findUnique({ where: { email } });
+    if (existing) return res.status(400).json({ message: 'User with this email already exists' });
 
-    if (!name || !email || !password) {
-      return res.status(400).json({ message: 'Name, email, and password are required.' });
-    }
-
-    const existingUser = await prisma.user.findUnique({ where: { email } });
-    if (existingUser) {
-      return res.status(409).json({ message: 'Email is already registered.' });
-    }
-
-    const salt = await bcrypt.genSalt(10);
-    const passwordHash = await bcrypt.hash(password, salt);
-
-    // පළමු User ව ADMIN ලෙස හෝ ලබා දෙන Role එක අනුව සෑදීම
-    const userCount = await prisma.user.count();
-    const assignedRole = userCount === 0 ? 'ADMIN' : (role || 'CASHIER');
-
-    const newUser = await prisma.user.create({
-      data: {
-        name,
-        email,
-        passwordHash,
-        role: assignedRole
-      },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        role: true,
-        createdAt: true
-      }
+    const passwordHash = await bcrypt.hash(password, 10);
+    const user = await prisma.user.create({
+      data: { name, email, passwordHash, role: role || 'CASHIER', isActive: true },
+      select: { id: true, name: true, email: true, role: true, isActive: true, avatarUrl: true }
     });
 
-    res.status(201).json({
-      message: 'User registered successfully',
-      user: newUser
-    });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error during registration', error: error.message });
+    res.status(201).json({ message: 'Staff account created successfully', user });
+  } catch (err) {
+    res.status(500).json({ message: 'Registration failed', error: err.message });
   }
 };
 
-// Login User
 const login = async (req, res) => {
   try {
     const { email, password } = req.body;
-
-    if (!email || !password) {
-      return res.status(400).json({ message: 'Email and password are required.' });
-    }
-
     const user = await prisma.user.findUnique({ where: { email } });
-    if (!user) {
-      return res.status(401).json({ message: 'Invalid email or password.' });
+    if (!user) return res.status(401).json({ message: 'Invalid email or password' });
+
+    if (user.isActive === false) {
+      return res.status(403).json({ message: 'Your account has been suspended. Contact Admin.' });
     }
 
     const isMatch = await bcrypt.compare(password, user.passwordHash);
-    if (!isMatch) {
-      return res.status(401).json({ message: 'Invalid email or password.' });
-    }
+    if (!isMatch) return res.status(401).json({ message: 'Invalid email or password' });
 
     const token = jwt.sign(
       { id: user.id, email: user.email, role: user.role },
       JWT_SECRET,
-      { expiresIn: '1d' }
+      { expiresIn: '24h' }
     );
 
-    res.status(200).json({
+    res.json({
       message: 'Login successful',
       token,
       user: {
         id: user.id,
         name: user.name,
         email: user.email,
-        role: user.role
+        role: user.role,
+        isActive: user.isActive,
+        avatarUrl: user.avatarUrl
       }
     });
-  } catch (error) {
-    res.status(500).json({ message: 'Server error during login', error: error.message });
+  } catch (err) {
+    res.status(500).json({ message: 'Login failed', error: err.message });
   }
 };
 
-// Get Current User Profile
-const getMe = async (req, res) => {
+const updateProfile = async (req, res) => {
   try {
-    const user = await prisma.user.findUnique({
+    const { name, avatarUrl } = req.body;
+    const user = await prisma.user.update({
       where: { id: req.user.id },
-      select: { id: true, name: true, email: true, role: true, createdAt: true }
+      data: { name, avatarUrl },
+      select: { id: true, name: true, email: true, role: true, isActive: true, avatarUrl: true }
     });
-    res.status(200).json({ user });
-  } catch (error) {
-    res.status(500).json({ message: 'Error fetching profile', error: error.message });
+    res.json({ message: 'Profile updated', user });
+  } catch (err) {
+    res.status(500).json({ message: 'Update failed', error: err.message });
   }
 };
 
-module.exports = { register, login, getMe };
+const changePassword = async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body;
+    const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+    const isMatch = await bcrypt.compare(currentPassword, user.passwordHash);
+    if (!isMatch) return res.status(400).json({ message: 'Current password is incorrect' });
+
+    const passwordHash = await bcrypt.hash(newPassword, 10);
+    await prisma.user.update({ where: { id: req.user.id }, data: { passwordHash } });
+    res.json({ message: 'Password changed successfully' });
+  } catch (err) {
+    res.status(500).json({ message: 'Password change failed', error: err.message });
+  }
+};
+
+const getAllUsers = async (req, res) => {
+  try {
+    const users = await prisma.user.findMany({
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        isActive: true,
+        avatarUrl: true,
+        createdAt: true
+      },
+      orderBy: { createdAt: 'asc' }
+    });
+    res.json({ users });
+  } catch (err) {
+    res.status(500).json({ message: 'Failed to load staff list', error: err.message });
+  }
+};
+
+const updateUserAccess = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { role, isActive } = req.body;
+
+    if (id === req.user.id && isActive === false) {
+      return res.status(400).json({ message: 'You cannot suspend your own Admin account' });
+    }
+
+    const updated = await prisma.user.update({
+      where: { id },
+      data: {
+        ...(role !== undefined ? { role } : {}),
+        ...(isActive !== undefined ? { isActive } : {})
+      },
+      select: { id: true, name: true, email: true, role: true, isActive: true }
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        userId: req.user.id,
+        action: `Updated staff ${updated.email} (Role: ${updated.role}, Active: ${updated.isActive})`,
+        tableName: 'User',
+        recordId: updated.id
+      }
+    });
+
+    res.json({ message: 'Staff permissions updated', user: updated });
+  } catch (err) {
+    res.status(500).json({ message: 'Failed to update staff', error: err.message });
+  }
+};
+
+module.exports = {
+  register,
+  login,
+  updateProfile,
+  changePassword,
+  getAllUsers,
+  updateUserAccess
+};

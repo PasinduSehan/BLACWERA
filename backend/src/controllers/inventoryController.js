@@ -1,174 +1,254 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 
-// 1. Create Category (ADMIN / MANAGER)
-const createCategory = async (req, res) => {
-  try {
-    const { name, description } = req.body;
-    if (!name) return res.status(400).json({ message: 'Category name is required.' });
-
-    const category = await prisma.category.create({
-      data: { name, description }
-    });
-    res.status(201).json({ message: 'Category created', category });
-  } catch (error) {
-    if (error.code === 'P2002') {
-      return res.status(409).json({ message: 'Category already exists.' });
-    }
-    res.status(500).json({ message: 'Error creating category', error: error.message });
-  }
-};
-
-// 2. Get All Categories
+// 1. GET ALL CATEGORIES
 const getCategories = async (req, res) => {
   try {
     const categories = await prisma.category.findMany({
-      include: { _count: { select: { products: true } } }
+      include: { _count: { select: { products: true } } },
+      orderBy: { name: 'asc' }
     });
-    res.status(200).json({ categories });
-  } catch (error) {
-    res.status(500).json({ message: 'Error fetching categories', error: error.message });
+    res.json({ categories });
+  } catch (err) {
+    res.status(500).json({ message: 'Failed to load categories', error: err.message });
   }
 };
 
-// 3. Create Product (ADMIN / MANAGER)
-const createProduct = async (req, res) => {
+// 2. CREATE CATEGORY
+const createCategory = async (req, res) => {
   try {
-    const { sku, name, categoryId, costPrice, sellingPrice, reorderLevel } = req.body;
+    const { name, description, sizes, colors } = req.body;
+    if (!name) return res.status(400).json({ message: 'Category name is required' });
 
-    if (!sku || !name || !categoryId || costPrice == null || sellingPrice == null) {
-      return res.status(400).json({ message: 'SKU, name, categoryId, costPrice, and sellingPrice are required.' });
-    }
-
-    const product = await prisma.product.create({
+    const category = await prisma.category.create({
       data: {
-        sku,
-        name,
-        categoryId,
-        costPrice,
-        sellingPrice,
-        reorderLevel: reorderLevel || 5
+        name: name.trim(),
+        description: description || null,
+        sizes: sizes || [],
+        colors: colors || []
       }
     });
 
-    res.status(201).json({ message: 'Product created successfully', product });
-  } catch (error) {
-    if (error.code === 'P2002') {
-      return res.status(409).json({ message: 'Product with this SKU already exists.' });
+    res.status(201).json({ message: 'Category created', category });
+  } catch (err) {
+    if (err.code === 'P2002') {
+      return res.status(400).json({ message: 'Category already exists' });
     }
-    res.status(500).json({ message: 'Error creating product', error: error.message });
+    res.status(500).json({ message: 'Failed to create category', error: err.message });
   }
 };
 
-// 4. Get All Products with Real-Time Calculated Stock
+// 3. GET ALL PRODUCTS (With live stock calculation from StockLedger)
 const getProducts = async (req, res) => {
   try {
-    const products = await prisma.product.findMany({
-      include: {
-        category: { select: { id: true, name: true } },
-        stockLogs: { select: { type: true, quantity: true } }
-      },
-      orderBy: { createdAt: 'desc' }
+    const [products, stockGroups] = await Promise.all([
+      prisma.product.findMany({
+        include: { category: true },
+        orderBy: { createdAt: 'desc' }
+      }),
+      prisma.stockLedger.groupBy({
+        by: ['productId', 'type'],
+        _sum: { quantity: true }
+      })
+    ]);
+
+    const stockMap = {};
+    stockGroups.forEach((row) => {
+      if (!stockMap[row.productId]) stockMap[row.productId] = 0;
+      if (row.type === 'IN') stockMap[row.productId] += row._sum.quantity || 0;
+      if (row.type === 'OUT') stockMap[row.productId] -= row._sum.quantity || 0;
     });
 
-    // StockLedger එකෙන් Current Stock එක ගණනය කිරීම
-    const formattedProducts = products.map((product) => {
-      const currentStock = product.stockLogs.reduce((total, log) => {
-        return log.type === 'IN' ? total + log.quantity : total - log.quantity;
-      }, 0);
-
-      const { stockLogs, ...productData } = product;
+    const formatted = products.map((p) => {
+      const currentStock = stockMap[p.id] || 0;
       return {
-        ...productData,
+        ...p,
         currentStock,
-        lowStockAlert: currentStock <= product.reorderLevel
+        lowStockAlert: currentStock <= p.reorderLevel
       };
     });
 
-    res.status(200).json({ products: formattedProducts });
-  } catch (error) {
-    res.status(500).json({ message: 'Error fetching products', error: error.message });
+    res.json({ products: formatted });
+  } catch (err) {
+    res.status(500).json({ message: 'Failed to load products', error: err.message });
   }
 };
 
-// 5. Record Stock Movement (IN / OUT) with Prisma Transaction & Audit Log
-const recordStockMovement = async (req, res) => {
+// 4. CREATE NEW PRODUCT (Supports optional Opening Stock entry in StockLedger)
+const createProduct = async (req, res) => {
   try {
-    const { productId, type, quantity, referenceNo } = req.body;
-    const userId = req.user.id;
+    const {
+      sku,
+      name,
+      brand,
+      size,
+      color,
+      categoryId,
+      costPrice,
+      sellingPrice,
+      reorderLevel = 5,
+      initialStock = 0
+    } = req.body;
 
-    if (!productId || !type || !quantity || quantity <= 0) {
-      return res.status(400).json({ message: 'Valid productId, type (IN/OUT), and positive quantity are required.' });
+    if (!sku || !name || !categoryId) {
+      return res.status(400).json({ message: 'SKU, Name, and Category are required' });
     }
 
-    if (!['IN', 'OUT'].includes(type)) {
-      return res.status(400).json({ message: 'Movement type must be IN or OUT.' });
-    }
-
-    // Atomic Database Transaction
     const result = await prisma.$transaction(async (tx) => {
-      const product = await tx.product.findUnique({
-        where: { id: productId },
-        include: { stockLogs: true }
+      const product = await tx.product.create({
+        data: {
+          sku: sku.trim().toUpperCase(),
+          name: name.trim(),
+          brand: brand || null,
+          size: size || null,
+          color: color || null,
+          categoryId,
+          costPrice: Number(costPrice),
+          sellingPrice: Number(sellingPrice),
+          reorderLevel: Number(reorderLevel)
+        },
+        include: { category: true }
       });
 
-      if (!product) {
-        throw new Error('PRODUCT_NOT_FOUND');
+      const openingQty = Number(initialStock || 0);
+      if (openingQty > 0) {
+        await tx.stockLedger.create({
+          data: {
+            productId: product.id,
+            type: 'IN',
+            quantity: openingQty,
+            referenceNo: 'OPENING-STOCK',
+            createdById: req.user.id
+          }
+        });
       }
 
-      const currentStock = product.stockLogs.reduce((total, log) => {
-        return log.type === 'IN' ? total + log.quantity : total - log.quantity;
-      }, 0);
+      await tx.auditLog.create({
+        data: {
+          userId: req.user.id,
+          action: `Added Product ${product.sku} (${product.name})${
+            openingQty > 0 ? ` with Opening Stock: ${openingQty}` : ''
+          }`,
+          tableName: 'Product',
+          recordId: product.id
+        }
+      });
 
-      // Stock OUT වෙද්දී ප්‍රමාණවත් Stock තියෙද බැලීම
-      if (type === 'OUT' && currentStock < quantity) {
-        throw new Error(`INSUFFICIENT_STOCK:${currentStock}`);
+      return { ...product, currentStock: openingQty };
+    });
+
+    res.status(201).json({ message: 'Product created successfully', product: result });
+  } catch (err) {
+    if (err.code === 'P2002') {
+      return res.status(400).json({ message: 'A product with this SKU already exists' });
+    }
+    res.status(500).json({ message: 'Failed to create product', error: err.message });
+  }
+};
+
+// 5. UPDATE PRODUCT DETAILS (Prices, Reorder Level, Name, Variants)
+const updateProduct = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { name, brand, size, color, categoryId, costPrice, sellingPrice, reorderLevel } =
+      req.body;
+
+    const updated = await prisma.product.update({
+      where: { id },
+      data: {
+        ...(name ? { name: name.trim() } : {}),
+        brand: brand !== undefined ? brand || null : undefined,
+        size: size !== undefined ? size || null : undefined,
+        color: color !== undefined ? color || null : undefined,
+        ...(categoryId ? { categoryId } : {}),
+        ...(costPrice !== undefined ? { costPrice: Number(costPrice) } : {}),
+        ...(sellingPrice !== undefined ? { sellingPrice: Number(sellingPrice) } : {}),
+        ...(reorderLevel !== undefined ? { reorderLevel: Number(reorderLevel) } : {})
+      },
+      include: { category: true }
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        userId: req.user.id,
+        action: `Updated Product ${updated.sku} (${updated.name}) | Sell: LKR ${updated.sellingPrice}`,
+        tableName: 'Product',
+        recordId: updated.id
+      }
+    });
+
+    res.json({ message: 'Product updated successfully', product: updated });
+  } catch (err) {
+    res.status(400).json({ message: 'Failed to update product', error: err.message });
+  }
+};
+
+// 6. MANUAL STOCK ADJUSTMENT (IN / OUT with Audit Trail & Negative Stock Protection)
+const adjustStock = async (req, res) => {
+  try {
+    const { productId, type, quantity, referenceNo } = req.body;
+    const qty = Number(quantity);
+
+    if (!productId || !['IN', 'OUT'].includes(type) || qty <= 0) {
+      return res.status(400).json({ message: 'Invalid stock adjustment parameters' });
+    }
+
+    const result = await prisma.$transaction(async (tx) => {
+      const product = await tx.product.findUnique({ where: { id: productId } });
+      if (!product) throw new Error('Product not found');
+
+      if (type === 'OUT') {
+        const agg = await tx.stockLedger.groupBy({
+          by: ['type'],
+          where: { productId },
+          _sum: { quantity: true }
+        });
+        let currentStock = 0;
+        agg.forEach((r) => {
+          if (r.type === 'IN') currentStock += r._sum.quantity || 0;
+          if (r.type === 'OUT') currentStock -= r._sum.quantity || 0;
+        });
+
+        if (currentStock < qty) {
+          throw new Error(`Cannot deduct ${qty} units. Current stock is only ${currentStock}.`);
+        }
       }
 
       const ledgerEntry = await tx.stockLedger.create({
         data: {
           productId,
           type,
-          quantity: Number(quantity),
-          referenceNo: referenceNo || null,
-          createdById: userId
+          quantity: qty,
+          referenceNo: referenceNo || 'Manual Stock Audit',
+          createdById: req.user.id
         }
       });
 
       await tx.auditLog.create({
         data: {
-          userId,
-          action: `STOCK_${type} (${quantity})`,
+          userId: req.user.id,
+          action: `Stock ${type === 'IN' ? '+' : '-'}${qty} on ${product.sku} (${product.name}) | Ref: ${
+            referenceNo || 'Manual Stock Audit'
+          }`,
           tableName: 'StockLedger',
           recordId: ledgerEntry.id
         }
       });
 
-      const updatedStock = type === 'IN' ? currentStock + Number(quantity) : currentStock - Number(quantity);
-      return { ledgerEntry, updatedStock };
+      return ledgerEntry;
     });
 
-    res.status(201).json({
-      message: `Stock ${type} recorded successfully`,
-      ledger: result.ledgerEntry,
-      currentStock: result.updatedStock
-    });
-  } catch (error) {
-    if (error.message === 'PRODUCT_NOT_FOUND') {
-      return res.status(404).json({ message: 'Product not found.' });
-    }
-    if (error.message.startsWith('INSUFFICIENT_STOCK:')) {
-      const available = error.message.split(':')[1];
-      return res.status(400).json({ message: `Insufficient stock. Available quantity: ${available}` });
-    }
-    res.status(500).json({ message: 'Error recording stock movement', error: error.message });
+    res.status(201).json({ message: 'Stock adjusted successfully', entry: result });
+  } catch (err) {
+    res.status(400).json({ message: err.message || 'Stock adjustment failed' });
   }
 };
 
 module.exports = {
-  createCategory,
   getCategories,
-  createProduct,
+  createCategory,
   getProducts,
-  recordStockMovement
+  createProduct,
+  updateProduct,
+  adjustStock
 };
